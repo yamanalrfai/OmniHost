@@ -1,0 +1,12 @@
+{
+"name": "Uptime Kuma",
+"app_name": "omnihost_uptime_kuma",
+"image": "louislam/uptime-kuma:1",
+"tagline": "Self-hosted monitoring tool.",
+"default_host_port": 3001,
+"container_port": 3001,
+"volumes": [
+"uptime_kuma_data:/app/data"
+],
+"environment": {}
+}
