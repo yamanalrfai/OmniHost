@@ -33,8 +33,8 @@ async def deployment_websocket(websocket: WebSocket):
             raw_data = await websocket.receive_text()
             
             try:
-                # 1. Parse and validate JSON payload
-                payload = DeployPayload.parse_raw(raw_data)
+                # 1. Parse and validate JSON payload (Updated for Pydantic V2)
+                payload = DeployPayload.model_validate_json(raw_data)
             except ValidationError as e:
                 await websocket.send_json({
                     "status": "error",
