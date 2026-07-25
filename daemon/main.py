@@ -1,4 +1,5 @@
 import json
+import os
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 from docker_manager import DockerManager
@@ -12,6 +13,23 @@ app = FastAPI(
 
 # Initialize the Docker SDK abstraction layer
 docker_mgr = DockerManager()
+
+def get_recipe_for_image(image_tag: str):
+    """Finds the corresponding JSON recipe for a requested Docker image."""
+    recipes_dir = os.path.join(os.path.dirname(__file__), "recipes")
+    if not os.path.exists(recipes_dir):
+        return {}
+        
+    for filename in os.listdir(recipes_dir):
+        if filename.endswith(".json"):
+            with open(os.path.join(recipes_dir, filename), "r") as f:
+                try:
+                    recipe = json.load(f)
+                    if recipe.get("image") == image_tag:
+                        return recipe
+                except json.JSONDecodeError:
+                    continue
+    return {}
 
 @app.get("/")
 async def health_check():
@@ -50,12 +68,17 @@ async def deployment_websocket(websocket: WebSocket):
                     "message": f"Connecting to Docker socket for '{payload.app_name}'..."
                 })
                 
+                # Look up the recipe JSON to get volumes and environment vars
+                recipe = get_recipe_for_image(payload.image)
+                
                 # Execute container deployment
                 result = await docker_mgr.deploy_container(
                     app_name=payload.app_name,
                     image=payload.image,
                     host_port=payload.host_port,
-                    container_port=payload.container_port
+                    container_port=payload.container_port,
+                    volumes=recipe.get("volumes", []),
+                    environment=recipe.get("environment", {})
                 )
 
                 if result.get("status") == "success":

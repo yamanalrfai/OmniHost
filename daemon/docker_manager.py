@@ -9,7 +9,7 @@ class DockerManager:
         except docker.errors.DockerException as e:
             raise RuntimeError(f"CRITICAL: Could not connect to Docker. Is it running? Error: {e}")
 
-    async def deploy_container(self, app_name: str, image: str, host_port: int, container_port: int):
+    async def deploy_container(self, app_name: str, image: str, host_port: int, container_port: int, volumes: list = None, environment: dict = None):
         """
         Deploys a container asynchronously.
         Uses asyncio.to_thread to prevent blocking the main FastAPI event loop.
@@ -35,6 +35,8 @@ class DockerManager:
                 name=app_name,
                 detach=True,                  # Run in background
                 ports=ports_config,           # Map the ports
+                volumes=volumes or [],        # Mount persistent storage from recipe
+                environment=environment or {},# Set environment variables from recipe
                 restart_policy={"Name": "unless-stopped"} # Keep it running on reboot
             )
             
