@@ -1,0 +1,252 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+import '../services/daemon_service.dart';
+import 'app_recipe.dart';
+import 'daemon_status.dart';
+import 'log_entry.dart';
+
+class AppState extends ChangeNotifier {
+  AppState() {
+    recipes = _buildRecipes();
+  }
+
+  late List<AppRecipe> recipes;
+  DaemonService? _service;
+  StreamSubscription<Map<String, dynamic>>? _eventsSub;
+
+  DaemonStatus daemonStatus = DaemonStatus.idle;
+  String daemonUrl = '';
+  String? connectionError;
+  String? busyAppId;
+  String searchQuery = '';
+
+  final List<LogEntry> log = [];
+
+  bool get isOnline => daemonStatus == DaemonStatus.online;
+  int get installedCount => recipes.where((r) => r.runtimeStatus == AppRuntimeStatus.running).length;
+  int get totalCount => recipes.length;
+
+  List<AppRecipe> get visibleRecipes {
+    final query = searchQuery.trim().toLowerCase();
+    if (query.isEmpty) return recipes;
+
+    return recipes.where((recipe) {
+      return recipe.name.toLowerCase().contains(query) ||
+          recipe.tagline.toLowerCase().contains(query) ||
+          recipe.category.toLowerCase().contains(query);
+    }).toList();
+  }
+
+  void setSearchQuery(String value) {
+    searchQuery = value;
+    notifyListeners();
+  }
+
+  /// Opens a connection to the daemon at [url] and, once online, kicks off
+  /// a background status check for every known app.
+  Future<void> connect(String url) async {
+    if (daemonStatus == DaemonStatus.connecting) return;
+
+    final trimmed = url.trim();
+    if (trimmed.isEmpty) {
+      connectionError = "Enter your server's address first.";
+      notifyListeners();
+      return;
+    }
+
+    daemonUrl = trimmed;
+    daemonStatus = DaemonStatus.connecting;
+    connectionError = null;
+    notifyListeners();
+
+    final service = DaemonService(trimmed);
+    try {
+      await service.connect();
+      _service = service;
+      _eventsSub = service.events.listen(_handleEvent);
+      daemonStatus = DaemonStatus.online;
+      _pushLog('Paired with your server.', LogLevel.success);
+      notifyListeners();
+      unawaited(refreshAllStatuses());
+    } catch (error) {
+      daemonStatus = DaemonStatus.error;
+      connectionError = _describeError(error);
+      notifyListeners();
+    }
+  }
+
+  Future<void> disconnect() async {
+    await _eventsSub?.cancel();
+    await _service?.disconnect();
+    _service = null;
+    _eventsSub = null;
+    daemonStatus = DaemonStatus.idle;
+    connectionError = null;
+
+    for (var i = 0; i < recipes.length; i++) {
+      recipes[i] = recipes[i].copyWith(runtimeStatus: AppRuntimeStatus.unknown);
+    }
+
+    _pushLog('Disconnected from your server.', LogLevel.info);
+    notifyListeners();
+  }
+
+  /// Checks every app's container status, one at a time (the daemon has no
+  /// request IDs, so requests are correlated by keeping exactly one in
+  /// flight — see [DaemonService]).
+  Future<void> refreshAllStatuses() async {
+    final service = _service;
+    if (service == null) return;
+
+    for (final recipe in List<AppRecipe>.from(recipes)) {
+      try {
+        final result = await service.checkStatus(recipe.appName);
+        final message = result['message']?.toString() ?? '';
+        final running = message.contains('running');
+        _updateRecipe(
+          recipe.id,
+          (r) => r.copyWith(runtimeStatus: running ? AppRuntimeStatus.running : AppRuntimeStatus.stopped),
+        );
+      } catch (_) {
+        // Leave it as unknown — the daemon may be slow, or the container
+        // may simply not exist yet.
+      }
+    }
+  }
+
+  /// Deploys [recipe] using its currently configured port. Returns whether
+  /// the daemon reported success; the human-readable reason either way is
+  /// already streaming into [log].
+  Future<bool> installApp(AppRecipe recipe) async {
+    final service = _service;
+    if (service == null || daemonStatus != DaemonStatus.online) {
+      connectionError = 'Pair with your server before installing apps.';
+      notifyListeners();
+      return false;
+    }
+
+    busyAppId = recipe.id;
+    notifyListeners();
+
+    try {
+      final result = await service.deploy(
+        appName: recipe.appName,
+        image: recipe.image,
+        hostPort: recipe.configuredPort,
+        containerPort: recipe.containerPort,
+        environment: recipe.environment,
+      );
+
+      final ok = result['status'] == 'success';
+      if (ok) {
+        _updateRecipe(recipe.id, (r) => r.copyWith(runtimeStatus: AppRuntimeStatus.running));
+      }
+      return ok;
+    } catch (_) {
+      return false;
+    } finally {
+      busyAppId = null;
+      notifyListeners();
+    }
+  }
+
+  void updateConfiguredPort(String appId, int port) {
+    _updateRecipe(appId, (r) => r.copyWith(configuredPort: port));
+  }
+
+  void _handleEvent(Map<String, dynamic> event) {
+    final status = event['status']?.toString() ?? 'info';
+    final message = event['message']?.toString() ?? 'The daemon sent an update.';
+
+    if (status == 'disconnected') {
+      daemonStatus = DaemonStatus.offline;
+      connectionError = message;
+      for (var i = 0; i < recipes.length; i++) {
+        recipes[i] = recipes[i].copyWith(runtimeStatus: AppRuntimeStatus.unknown);
+      }
+    }
+
+    final level = switch (status) {
+      'success' => LogLevel.success,
+      'error' => LogLevel.error,
+      'progress' => LogLevel.progress,
+      _ => LogLevel.info,
+    };
+
+    _pushLog(message, level);
+    notifyListeners();
+  }
+
+  void _updateRecipe(String id, AppRecipe Function(AppRecipe) update) {
+    final index = recipes.indexWhere((r) => r.id == id);
+    if (index == -1) return;
+    recipes[index] = update(recipes[index]);
+    notifyListeners();
+  }
+
+  void _pushLog(String message, LogLevel level) {
+    log.insert(0, LogEntry(time: DateTime.now(), message: message, level: level));
+    if (log.length > 40) log.removeLast();
+  }
+
+  String _describeError(Object error) {
+    if (error is TimeoutException) {
+      return "Your server didn't respond. Check that the OmniHost daemon is running there.";
+    }
+    return "Couldn't reach your server. Check the address and try again.";
+  }
+
+  List<AppRecipe> _buildRecipes() => [
+        AppRecipe(
+          id: 'nextcloud',
+          name: 'Nextcloud',
+          tagline: 'Your own private cloud for files, photos, and calendars.',
+          category: 'Storage & Files',
+          appName: 'omnihost_nextcloud',
+          image: 'nextcloud:latest',
+          defaultHostPort: 8080,
+          containerPort: 80,
+          configuredPort: 8080,
+          volumes: const ['nextcloud_data:/var/www/html'],
+          environment: const {'NEXTCLOUD_UPDATE': '1'},
+          glyph: Icons.cloud_outlined,
+        ),
+        AppRecipe(
+          id: 'ghost',
+          name: 'Ghost',
+          tagline: 'An independent blog and newsletter platform.',
+          category: 'Publishing',
+          appName: 'omnihost_ghost',
+          image: 'ghost:latest',
+          defaultHostPort: 8081,
+          containerPort: 2368,
+          configuredPort: 8081,
+          volumes: const ['ghost_content:/var/lib/ghost/content'],
+          environment: const {'url': 'http://localhost:8081'},
+          glyph: Icons.article_outlined,
+        ),
+        AppRecipe(
+          id: 'uptime-kuma',
+          name: 'Uptime Kuma',
+          tagline: 'Keep watch over every service you run.',
+          category: 'Monitoring',
+          appName: 'omnihost_uptime_kuma',
+          image: 'louislam/uptime-kuma:1',
+          defaultHostPort: 3001,
+          containerPort: 3001,
+          configuredPort: 3001,
+          volumes: const ['uptime_kuma_data:/app/data'],
+          environment: const {},
+          glyph: Icons.monitor_heart_outlined,
+        ),
+      ];
+
+  @override
+  void dispose() {
+    _eventsSub?.cancel();
+    _service?.disconnect();
+    super.dispose();
+  }
+}
