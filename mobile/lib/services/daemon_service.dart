@@ -33,10 +33,32 @@ class DaemonService {
   /// Opens the socket and waits for the daemon to answer a lightweight
   /// probe, so a bad address or a daemon that isn't running fails fast
   /// instead of leaving the UI stuck on "Pairing…".
+  
+  String prefixUrl(String url) {
+    String normalized = url.trim();
+    if (normalized.startsWith('http://')) {
+      normalized = normalized.replaceFirst('http://', 'ws://');
+    } else if (normalized.startsWith('https://')) {
+      normalized = normalized.replaceFirst('https://', 'wss://');
+    } else if (!normalized.startsWith('ws://') && !normalized.startsWith('wss://')) {
+      normalized = 'ws://$normalized';
+    }
+
+    // Auto-append the WebSocket path if the user only entered the IP/Port
+    final parsedUri = Uri.parse(normalized);
+    if (parsedUri.path.isEmpty || parsedUri.path == '/') {
+      // Remove trailing slash if present, then append the required endpoint
+      normalized = '${normalized.replaceAll(RegExp(r'/$'), '')}/ws/deploy';
+    }
+    return normalized;
+  }
+
   Future<void> connect({Duration timeout = const Duration(seconds: 6)}) async {
     if (_channel != null) return;
 
-    final normalized = url.startsWith('ws://') || url.startsWith('wss://') ? url : 'ws://$url';
+    // Intelligently parse the URL to prevent "ws://http://" crashes
+    String normalized = prefixUrl(url);
+
     final channel = WebSocketChannel.connect(Uri.parse(normalized));
     final handshake = Completer<void>();
 
