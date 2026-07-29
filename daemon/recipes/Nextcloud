@@ -1,0 +1,14 @@
+{
+"name": "Nextcloud",
+"app_name": "omnihost_nextcloud",
+"image": "nextcloud:latest",
+"tagline": "Your personal private cloud.",
+"default_host_port": 8080,
+"container_port": 80,
+"volumes": [
+"nextcloud_data:/var/www/html"
+],
+"environment": {
+"NEXTCLOUD_UPDATE": "1"
+}
+}

@@ -1,0 +1,14 @@
+{
+"name": "Ghost Blog",
+"app_name": "omnihost_ghost",
+"image": "ghost:latest",
+"tagline": "Independent publishing platform.",
+"default_host_port": 8081,
+"container_port": 2368,
+"volumes": [
+"ghost_content:/var/lib/ghost/content"
+],
+"environment": {
+"url": "http://localhost:8081"
+}
+}
