@@ -33,10 +33,17 @@ class DaemonService {
   /// Opens the socket and waits for the daemon to answer a lightweight
   /// probe, so a bad address or a daemon that isn't running fails fast
   /// instead of leaving the UI stuck on "Pairing…".
-  Future<void> connect({Duration timeout = const Duration(seconds: 6)}) async {
+  ///
+  /// [token] is appended as a query param (`?token=...`) when present, so
+  /// a socket opened via QR pairing carries the same session token the
+  /// HTTP handshake already validated.
+  Future<void> connect({
+    Duration timeout = const Duration(seconds: 6),
+    String? token,
+  }) async {
     if (_channel != null) return;
 
-    final normalized = url.startsWith('ws://') || url.startsWith('wss://') ? url : 'ws://$url';
+    final normalized = _normalizeUrl(url, token: token);
     final channel = WebSocketChannel.connect(Uri.parse(normalized));
     final handshake = Completer<void>();
 
@@ -164,6 +171,20 @@ class DaemonService {
   /// Deliberate, user-initiated disconnect. Cancels the subscription
   /// first so the normal `onDone` handler doesn't also fire and post a
   /// spurious "lost connection" event.
+  /// Accepts whatever the user typed — `192.168.1.42:8000`,
+  /// `ws://192.168.1.42:8000`, or the full
+  /// `ws://192.168.1.42:8000/ws/deploy` — and always resolves to the
+  /// daemon's one real endpoint. Without this, typing just `host:port`
+  /// connects to `/` instead of `/ws/deploy`, which the daemon has no
+  /// handler for and rejects with a 403.
+  String _normalizeUrl(String input, {String? token}) {
+    final withScheme = input.startsWith('ws://') || input.startsWith('wss://') ? input : 'ws://$input';
+    final withPath = withScheme.endsWith('/ws/deploy') ? withScheme : '$withScheme/ws/deploy';
+    if (token == null || token.isEmpty) return withPath;
+    final separator = withPath.contains('?') ? '&' : '?';
+    return '$withPath${separator}token=$token';
+  }
+
   Future<void> disconnect() async {
     await _sub?.cancel();
     await _channel?.sink.close();

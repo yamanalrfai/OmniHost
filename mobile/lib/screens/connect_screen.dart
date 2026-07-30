@@ -3,9 +3,11 @@ import 'package:provider/provider.dart';
 
 import '../models/app_state.dart';
 import '../models/daemon_status.dart';
+import '../models/pairing_payload.dart';
 import '../theme/app_theme.dart';
 import '../widgets/signal_node.dart';
 import 'main_shell.dart';
+import 'qr_scanner_screen.dart';
 
 class ConnectScreen extends StatefulWidget {
   const ConnectScreen({super.key});
@@ -15,11 +17,13 @@ class ConnectScreen extends StatefulWidget {
 }
 
 class _ConnectScreenState extends State<ConnectScreen> {
-  final _controller = TextEditingController(text: 'ws://192.168.1.100:8000');
+  final _controller = TextEditingController(text: '192.168.1.100:8000');
+  final _pasteController = TextEditingController();
 
   @override
   void dispose() {
     _controller.dispose();
+    _pasteController.dispose();
     super.dispose();
   }
 
@@ -30,6 +34,55 @@ class _ConnectScreenState extends State<ConnectScreen> {
     if (state.daemonStatus == DaemonStatus.online) {
       Navigator.of(context).pushReplacement(
         MaterialPageRoute(builder: (_) => const MainShell()),
+      );
+    }
+  }
+
+  // DEV/TESTING ONLY: exercises the exact same connectWithPayload() path as
+  // a camera scan, but from JSON pasted in by hand. Useful on machines with
+  // no working camera / no mobile_scanner platform support (e.g. Linux
+  // desktop). Safe to delete once real-device testing is available —
+  // nothing else in the app depends on this.
+  Future<void> _pairFromPastedJson(AppState state) async {
+    FocusScope.of(context).unfocus();
+    late final PairingPayload payload;
+    try {
+      payload = parsePairingPayload(_pasteController.text.trim());
+    } on PairingParseException catch (e) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));
+      return;
+    }
+
+    await state.connectWithPayload(payload);
+    if (!mounted) return;
+
+    if (state.daemonStatus == DaemonStatus.online) {
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute(builder: (_) => const MainShell()),
+      );
+    } else if (state.connectionError != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(state.connectionError!)),
+      );
+    }
+  }
+
+  Future<void> _scanQrCode(AppState state) async {
+    final payload = await Navigator.of(context).push<PairingPayload>(
+      MaterialPageRoute(builder: (_) => const QrScannerScreen(), fullscreenDialog: true),
+    );
+    if (payload == null || !mounted) return; // user cancelled
+
+    await state.connectWithPayload(payload);
+    if (!mounted) return;
+
+    if (state.daemonStatus == DaemonStatus.online) {
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute(builder: (_) => const MainShell()),
+      );
+    } else if (state.connectionError != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(state.connectionError!)),
       );
     }
   }
@@ -76,6 +129,44 @@ class _ConnectScreenState extends State<ConnectScreen> {
                 style: Theme.of(context).textTheme.bodyLarge,
               ),
               const SizedBox(height: 32),
+              ElevatedButton.icon(
+                onPressed: connecting ? null : () => _scanQrCode(state),
+                icon: const Icon(Icons.qr_code_scanner_rounded),
+                label: const Text('Scan QR code'),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                'DEV: PASTE PAIRING JSON (no camera needed)',
+                style: AppTheme.mono(size: 10.5, color: AppColors.textTertiary, weight: FontWeight.w700),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: _pasteController,
+                style: AppTheme.mono(size: 13, color: AppColors.textPrimary),
+                enabled: !connecting,
+                maxLines: 2,
+                decoration: const InputDecoration(
+                  hintText: '{"ip":"192.168.1.42","port":8000,"token":"..."}',
+                ),
+                onSubmitted: (_) => _pairFromPastedJson(state),
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton(
+                onPressed: connecting ? null : () => _pairFromPastedJson(state),
+                child: const Text('Pair from pasted JSON'),
+              ),
+              const SizedBox(height: 20),
+              Row(
+                children: [
+                  const Expanded(child: Divider(color: AppColors.hairline)),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: Text('or enter manually', style: Theme.of(context).textTheme.bodySmall),
+                  ),
+                  const Expanded(child: Divider(color: AppColors.hairline)),
+                ],
+              ),
+              const SizedBox(height: 20),
               Text(
                 'SERVER ADDRESS',
                 style: AppTheme.mono(size: 11.5, color: AppColors.textTertiary, weight: FontWeight.w700),
@@ -85,7 +176,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
                 controller: _controller,
                 style: AppTheme.mono(size: 14, color: AppColors.textPrimary),
                 enabled: !connecting,
-                decoration: const InputDecoration(hintText: 'ws://192.168.1.100:8000'),
+                decoration: const InputDecoration(hintText: '192.168.1.100:8000'),
                 onSubmitted: (_) => _connect(state),
               ),
               if (state.connectionError != null) ...[
@@ -113,7 +204,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
                         height: 20,
                         child: CircularProgressIndicator(strokeWidth: 2.2, color: AppColors.ink),
                       )
-                    : const Text('Pair with server'),
+                    : const Text('Connect manually'),
               ),
               const SizedBox(height: 14),
               Text(

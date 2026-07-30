@@ -1,9 +1,13 @@
+import io
 import json
 import os
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
+import qrcode
 from docker_manager import DockerManager
-from models import DeployPayload
+from models import DeployPayload, PairRequest
+from pairing import get_local_ip, get_session_token, validate_token
 
 app = FastAPI(
     title="OmniHost Engine",
@@ -13,6 +17,22 @@ app = FastAPI(
 
 # Initialize the Docker SDK abstraction layer
 docker_mgr = DockerManager()
+
+# The port the daemon is actually running on. Overridable via the OMNIHOST_PORT
+# env var if the process is launched with a non-default port; used to build the
+# QR pairing payload so it reflects reality rather than a hardcoded guess.
+DAEMON_PORT = int(os.environ.get("OMNIHOST_PORT", "8000"))
+
+# --- TEMPORARY DEV AID: remove once real QR/camera testing is available ---
+# Prints the exact JSON the QR code encodes, straight from the daemon's
+# actual in-memory token, so it can be copy-pasted into the app's
+# "paste pairing JSON" dev field without needing a camera at all.
+print("PAIR WITH:", json.dumps({
+    "ip": get_local_ip(),
+    "port": DAEMON_PORT,
+    "token": get_session_token(),
+}))
+# --- end dev aid ---
 
 def get_recipe_for_image(image_tag: str):
     """Finds the corresponding JSON recipe for a requested Docker image."""
@@ -36,13 +56,51 @@ async def health_check():
     """Simple HTTP check to confirm the daemon is alive."""
     return {"status": "online", "engine": "OmniHost Python Daemon"}
 
+@app.post("/api/pair")
+async def pair(payload: PairRequest):
+    """
+    HTTP handshake step of QR pairing. The mobile app POSTs the token it read
+    from the QR code here before opening the deploy WebSocket.
+    """
+    if not validate_token(payload.token):
+        raise HTTPException(status_code=401, detail="Invalid or expired pairing token.")
+    return {"status": "success", "message": "Paired."}
+
+
+@app.get("/api/pair/qr")
+async def pair_qr():
+    """
+    Renders a QR code (PNG) encoding {"ip", "port", "token"} so a companion
+    UI (e.g. a local web page or desktop app) can display it for scanning.
+    """
+    payload = {
+        "ip": get_local_ip(),
+        "port": DAEMON_PORT,
+        "token": get_session_token(),
+    }
+    img = qrcode.make(json.dumps(payload))
+
+    buffer = io.BytesIO()
+    img.save(buffer, format="PNG")
+    buffer.seek(0)
+
+    return StreamingResponse(buffer, media_type="image/png")
+
+
 @app.websocket("/ws/deploy")
-async def deployment_websocket(websocket: WebSocket):
+async def deployment_websocket(websocket: WebSocket, token: str | None = Query(default=None)):
     """
     Persistent WebSocket connection endpoint.
     Streams real-time container orchestration progress back to the Flutter mobile app.
     """
     await websocket.accept()
+
+    # Validate the pairing token BEFORE any deploy/status logic runs.
+    if not validate_token(token):
+        print("📱 WebSocket connection rejected: invalid or missing pairing token.")
+        await websocket.close(code=1008)
+        return
+
     print("📱 Client connected via WebSocket.")
 
     try:

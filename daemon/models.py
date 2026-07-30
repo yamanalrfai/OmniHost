@@ -12,6 +12,12 @@ class DeployPayload(BaseModel):
     container_port: int = Field(..., ge=1, le=65535, description="Port inside the Docker container")
     environment: Optional[Dict[str, Any]] = Field(default=None, description="Optional environment variables")
 
+class PairRequest(BaseModel):
+    """
+    Body for POST /api/pair — the session token the mobile app read from the QR code.
+    """
+    token: str
+
 class StatusResponse(BaseModel):
     """
     Standard format for progress/error messages streamed back to the mobile client.

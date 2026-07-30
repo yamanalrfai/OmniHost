@@ -35,6 +35,9 @@ dependencies:
   provider: ^6.1.2            # Simple, bulletproof state management
   google_fonts: ^6.2.1        # Instant clean typography
   flutter_animate: ^4.5.0     # Dead-simple visual animations
+  mobile_scanner: ^5.2.3      # QR code scanning for daemon pairing
+  http: ^1.2.2                 # HTTP handshake for /api/pair
+  shared_preferences: ^2.3.2   # Persist the last successful pairing
 dev_dependencies:
   flutter_test:
     sdk: flutter
