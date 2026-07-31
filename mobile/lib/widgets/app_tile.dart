@@ -8,6 +8,7 @@ class AppTile extends StatelessWidget {
   final bool busy;
   final VoidCallback onTap;
   final VoidCallback onInstall;
+  final VoidCallback? onUninstall;
 
   const AppTile({
     super.key,
@@ -15,6 +16,7 @@ class AppTile extends StatelessWidget {
     required this.busy,
     required this.onTap,
     required this.onInstall,
+    this.onUninstall,
   });
 
   @override
@@ -68,7 +70,16 @@ class AppTile extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 12),
-              _ActionButton(recipe: recipe, busy: busy, onInstall: onInstall),
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _ActionButton(recipe: recipe, busy: busy, onInstall: onInstall),
+                  if (onUninstall != null && recipe.runtimeStatus != AppRuntimeStatus.unknown && !busy) ...[
+                    const SizedBox(height: 8),
+                    _UninstallButton(onTap: onUninstall!),
+                  ],
+                ],
+              ),
             ],
           ),
         ),
@@ -135,6 +146,33 @@ class _MetaChip extends StatelessWidget {
       child: Text(
         label,
         style: mono ? AppTheme.mono(size: 11.5) : Theme.of(context).textTheme.labelSmall,
+      ),
+    );
+  }
+}
+
+class _UninstallButton extends StatelessWidget {
+  final VoidCallback onTap;
+
+  const _UninstallButton({required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 40,
+      height: 40,
+      child: IconButton(
+        onPressed: onTap,
+        tooltip: 'Uninstall',
+        style: IconButton.styleFrom(
+          backgroundColor: AppColors.surfaceHigh,
+          foregroundColor: AppColors.error,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+            side: const BorderSide(color: AppColors.hairline),
+          ),
+        ),
+        icon: const Icon(Icons.delete_outline_rounded, size: 20),
       ),
     );
   }

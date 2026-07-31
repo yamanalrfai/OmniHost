@@ -39,6 +39,7 @@ dependencies:
   mobile_scanner: ^5.2.3      # QR code scanning for daemon pairing
   http: ^1.2.2                 # HTTP handshake for /api/pair
   shared_preferences: ^2.3.2   # Persist the last successful pairing
+  url_launcher: ^6.3.1         # Open the data export download link
 dev_dependencies:
   flutter_test:
     sdk: flutter

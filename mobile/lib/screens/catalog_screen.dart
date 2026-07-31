@@ -35,6 +35,35 @@ class _CatalogScreenState extends State<CatalogScreen> {
     );
   }
 
+  Future<void> _uninstall(BuildContext context, AppState state, AppRecipe recipe) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: AppColors.surfaceHigh,
+        title: Text('Uninstall ${recipe.name}?'),
+        content: const Text(
+          "This removes the app's container. Its data is kept, so reinstalling later "
+          "will pick up where you left off — but export your data first if you're not sure "
+          "you'll reinstall.",
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Uninstall', style: TextStyle(color: AppColors.error)),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+
+    final ok = await state.uninstallApp(recipe);
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(ok ? '${recipe.name} was uninstalled.' : "Couldn't uninstall ${recipe.name}.")),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = context.watch<AppState>();
@@ -75,6 +104,7 @@ class _CatalogScreenState extends State<CatalogScreen> {
                             MaterialPageRoute(builder: (_) => AppDetailScreen(recipeId: recipe.id)),
                           ),
                           onInstall: () => _install(context, state, recipe),
+                          onUninstall: () => _uninstall(context, state, recipe),
                         );
                       },
                     ),

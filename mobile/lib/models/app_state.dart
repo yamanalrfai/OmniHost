@@ -26,6 +26,7 @@ class AppState extends ChangeNotifier {
   String? connectionError;
   String? busyAppId;
   String searchQuery = '';
+  String? _pairingToken;
 
   final List<LogEntry> log = [];
 
@@ -105,6 +106,7 @@ class AppState extends ChangeNotifier {
       daemonUrl = '${payload.ip}:${payload.port}';
       daemonStatus = DaemonStatus.online;
       connectionError = null;
+      _pairingToken = payload.token;
 
       await _pairingStorage.save(payload);
 
@@ -129,6 +131,7 @@ class AppState extends ChangeNotifier {
     _eventsSub = null;
     daemonStatus = DaemonStatus.idle;
     connectionError = null;
+    _pairingToken = null;
 
     for (var i = 0; i < recipes.length; i++) {
       recipes[i] = recipes[i].copyWith(runtimeStatus: AppRuntimeStatus.unknown);
@@ -149,11 +152,17 @@ class AppState extends ChangeNotifier {
       try {
         final result = await service.checkStatus(recipe.appName);
         final message = result['message']?.toString() ?? '';
-        final running = message.contains('running');
-        _updateRecipe(
-          recipe.id,
-          (r) => r.copyWith(runtimeStatus: running ? AppRuntimeStatus.running : AppRuntimeStatus.stopped),
-        );
+        final AppRuntimeStatus status;
+        if (message.contains('running')) {
+          status = AppRuntimeStatus.running;
+        } else if (message.contains('not_found')) {
+          // The container genuinely doesn't exist — never installed, or uninstalled.
+          status = AppRuntimeStatus.unknown;
+        } else {
+          // Exists but isn't running (exited, created, paused, ...) — stopped.
+          status = AppRuntimeStatus.stopped;
+        }
+        _updateRecipe(recipe.id, (r) => r.copyWith(runtimeStatus: status));
       } catch (_) {
         // Leave it as unknown — the daemon may be slow, or the container
         // may simply not exist yet.
@@ -199,6 +208,71 @@ class AppState extends ChangeNotifier {
 
   void updateConfiguredPort(String appId, int port) {
     _updateRecipe(appId, (r) => r.copyWith(configuredPort: port));
+  }
+
+  /// Stops [recipe]'s container without touching its data. Returns
+  /// whether the daemon reported success.
+  Future<bool> stopApp(AppRecipe recipe) async {
+    final service = _service;
+    if (service == null || daemonStatus != DaemonStatus.online) {
+      connectionError = 'Pair with your server before managing apps.';
+      notifyListeners();
+      return false;
+    }
+
+    busyAppId = recipe.id;
+    notifyListeners();
+
+    try {
+      final result = await service.stopApp(recipe.appName);
+      final ok = result['status'] == 'success';
+      if (ok) {
+        _updateRecipe(recipe.id, (r) => r.copyWith(runtimeStatus: AppRuntimeStatus.stopped));
+      }
+      return ok;
+    } catch (_) {
+      return false;
+    } finally {
+      busyAppId = null;
+      notifyListeners();
+    }
+  }
+
+  /// Fully uninstalls [recipe]'s container. The daemon keeps its data
+  /// volume by default, so a later reinstall picks the data back up.
+  Future<bool> uninstallApp(AppRecipe recipe) async {
+    final service = _service;
+    if (service == null || daemonStatus != DaemonStatus.online) {
+      connectionError = 'Pair with your server before managing apps.';
+      notifyListeners();
+      return false;
+    }
+
+    busyAppId = recipe.id;
+    notifyListeners();
+
+    try {
+      final result = await service.uninstallApp(recipe.appName);
+      final ok = result['status'] == 'success';
+      if (ok) {
+        _updateRecipe(recipe.id, (r) => r.copyWith(runtimeStatus: AppRuntimeStatus.unknown));
+      }
+      return ok;
+    } catch (_) {
+      return false;
+    } finally {
+      busyAppId = null;
+      notifyListeners();
+    }
+  }
+
+  /// Builds the authenticated export link for [recipe], or `null` if
+  /// exporting isn't possible right now (not paired via QR, so there's
+  /// no token to authenticate the download with).
+  String? exportUrlFor(AppRecipe recipe) {
+    if (_pairingToken == null || daemonUrl.isEmpty) return null;
+    final host = daemonUrl.replaceFirst(RegExp(r'^wss?://'), '');
+    return 'http://$host/api/apps/${recipe.appName}/export?token=$_pairingToken';
   }
 
   void _handleEvent(Map<String, dynamic> event) {

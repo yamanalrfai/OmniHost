@@ -1,6 +1,8 @@
+import asyncio
 import io
 import json
 import os
+import tarfile
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
@@ -51,6 +53,49 @@ def get_recipe_for_image(image_tag: str):
                     continue
     return {}
 
+
+# In-memory record of what's been deployed this session, keyed by app_name.
+# The frontend only ever sends `app_name` for stop/delete/export — it doesn't
+# resend the image or volumes it used to deploy — so the daemon needs to
+# remember which recipe (and therefore which volumes) each running app_name
+# corresponds to. This is intentionally NOT persisted to disk; see
+# `_rebuild_registry_from_running_containers` for how it survives a daemon
+# restart instead.
+DEPLOYED_APPS: dict[str, dict] = {}
+
+
+def _rebuild_registry_from_running_containers():
+    """
+    Repopulates DEPLOYED_APPS from whatever OmniHost containers Docker
+    already knows about, so a daemon restart doesn't orphan stop/delete/
+    export for apps that were deployed in a previous session.
+    """
+    try:
+        containers = docker_mgr.client.containers.list(all=True, filters={"name": "omnihost_"})
+    except Exception as e:
+        print(f"⚠️ Could not rebuild app registry from Docker: {e}")
+        return
+
+    for container in containers:
+        try:
+            image_tag = container.image.tags[0] if container.image.tags else None
+        except Exception:
+            image_tag = None
+        if not image_tag:
+            continue
+
+        recipe = get_recipe_for_image(image_tag)
+        DEPLOYED_APPS[container.name] = {
+            "image": image_tag,
+            "volumes": recipe.get("volumes", []),
+        }
+
+    if DEPLOYED_APPS:
+        print(f"🔁 Rebuilt app registry for: {', '.join(DEPLOYED_APPS.keys())}")
+
+
+_rebuild_registry_from_running_containers()
+
 @app.get("/")
 async def health_check():
     """Simple HTTP check to confirm the daemon is alive."""
@@ -85,6 +130,63 @@ async def pair_qr():
     buffer.seek(0)
 
     return StreamingResponse(buffer, media_type="image/png")
+
+
+@app.get("/api/apps/{app_name}/export")
+async def export_app_data(app_name: str, token: str | None = Query(default=None)):
+    """
+    Lets the user pull their own data back out of a self-hosted app — the
+    whole point of self-hosting over a locked-in cloud service. Packages
+    the app's Docker volume(s) into a single .tar.gz and streams it back.
+
+    Gated by the same pairing token as everything else; this is real user
+    data leaving the machine, so it shouldn't be reachable by anyone who
+    hasn't scanned the QR code.
+    """
+    if not validate_token(token):
+        raise HTTPException(status_code=401, detail="Invalid or expired pairing token.")
+
+    entry = DEPLOYED_APPS.get(app_name)
+    if entry is None or not entry.get("volumes"):
+        raise HTTPException(
+            status_code=404,
+            detail="No exportable data found for this app. Is it installed?",
+        )
+
+    # Recipes declare volumes as "volume_name:/container/path" — only the
+    # volume name matters here, since we're reading it straight off disk
+    # rather than through the container.
+    volume_names = [spec.split(":")[0] for spec in entry["volumes"] if ":" in spec]
+    if not volume_names:
+        raise HTTPException(status_code=404, detail="This app has no named data volume to export.")
+
+    def build_archive() -> io.BytesIO:
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+            for volume_name in volume_names:
+                try:
+                    volume = docker_mgr.client.volumes.get(volume_name)
+                    mountpoint = volume.attrs["Mountpoint"]
+                except Exception as e:
+                    raise RuntimeError(f"Could not read volume '{volume_name}': {e}")
+                tar.add(mountpoint, arcname=volume_name)
+        buffer.seek(0)
+        return buffer
+
+    try:
+        archive = await asyncio.to_thread(build_archive)
+    except RuntimeError as e:
+        # Most likely cause: the daemon process doesn't have filesystem
+        # permission to read Docker's volume storage directly (common if
+        # it isn't running as a user in the `docker` group / with root).
+        raise HTTPException(status_code=500, detail=str(e))
+
+    filename = f"{app_name}_backup.tar.gz"
+    return StreamingResponse(
+        archive,
+        media_type="application/gzip",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @app.websocket("/ws/deploy")
@@ -140,6 +242,10 @@ async def deployment_websocket(websocket: WebSocket, token: str | None = Query(d
                 )
 
                 if result.get("status") == "success":
+                    DEPLOYED_APPS[payload.app_name] = {
+                        "image": payload.image,
+                        "volumes": recipe.get("volumes", []),
+                    }
                     await websocket.send_json({
                         "status": "success",
                         "message": f"Successfully deployed {payload.app_name}!",
@@ -160,6 +266,33 @@ async def deployment_websocket(websocket: WebSocket, token: str | None = Query(d
                     "status": "success",
                     "message": f"App status: {status['status']}"
                 })
+
+            elif payload.action == "stop":
+                result = await docker_mgr.stop_container(payload.app_name)
+                if result.get("status") == "success":
+                    await websocket.send_json({
+                        "status": "success",
+                        "message": f"Stopped {payload.app_name}."
+                    })
+                else:
+                    await websocket.send_json({
+                        "status": "error",
+                        "message": result.get("message", "Failed to stop the app.")
+                    })
+
+            elif payload.action == "delete":
+                result = await docker_mgr.remove_container(payload.app_name, remove_volumes=False)
+                if result.get("status") == "success":
+                    DEPLOYED_APPS.pop(payload.app_name, None)
+                    await websocket.send_json({
+                        "status": "success",
+                        "message": f"Uninstalled {payload.app_name}. Its data volume was kept — reinstalling will pick it back up."
+                    })
+                else:
+                    await websocket.send_json({
+                        "status": "error",
+                        "message": result.get("message", "Failed to uninstall the app.")
+                    })
 
             else:
                 await websocket.send_json({

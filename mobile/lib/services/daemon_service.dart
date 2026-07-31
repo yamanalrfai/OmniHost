@@ -110,6 +110,25 @@ class DaemonService {
     );
   }
 
+  /// Stops a running container without removing it — its data volume is
+  /// untouched, so it can be started again with a fresh deploy.
+  Future<Map<String, dynamic>> stopApp(String appName) {
+    return _sendRequest(
+      {'action': 'stop', 'app_name': appName},
+      timeout: const Duration(seconds: 20),
+    );
+  }
+
+  /// Fully uninstalls a container. The daemon keeps the named Docker
+  /// volume by default, so reinstalling the same app later picks its
+  /// data back up.
+  Future<Map<String, dynamic>> uninstallApp(String appName) {
+    return _sendRequest(
+      {'action': 'delete', 'app_name': appName},
+      timeout: const Duration(seconds: 20),
+    );
+  }
+
   Future<Map<String, dynamic>> _sendRequest(
     Map<String, dynamic> payload, {
     required Duration timeout,

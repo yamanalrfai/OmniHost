@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../models/app_recipe.dart';
 import '../models/app_state.dart';
@@ -48,6 +49,59 @@ class _AppDetailScreenState extends State<AppDetailScreen> {
     if (!context.mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(ok ? '${recipe.name} is up and running.' : "Couldn't install ${recipe.name}.")),
+    );
+  }
+
+  Future<void> _stop(BuildContext context, AppState state, AppRecipe recipe) async {
+    final ok = await state.stopApp(recipe);
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(ok ? '${recipe.name} was stopped.' : "Couldn't stop ${recipe.name}.")),
+    );
+  }
+
+  Future<void> _uninstall(BuildContext context, AppState state, AppRecipe recipe) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: AppColors.surfaceHigh,
+        title: Text('Uninstall ${recipe.name}?'),
+        content: const Text(
+          "This removes the app's container. Its data is kept, so reinstalling later "
+          "will pick up where you left off — but export your data first if you're not sure "
+          "you'll reinstall.",
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Uninstall', style: TextStyle(color: AppColors.error)),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+
+    final ok = await state.uninstallApp(recipe);
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(ok ? '${recipe.name} was uninstalled.' : "Couldn't uninstall ${recipe.name}.")),
+    );
+  }
+
+  Future<void> _exportData(BuildContext context, AppState state, AppRecipe recipe) async {
+    final url = state.exportUrlFor(recipe);
+    if (url == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Export needs a QR-paired connection. Reconnect by scanning the QR code.')),
+      );
+      return;
+    }
+
+    final launched = await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+    if (!context.mounted || launched) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text("Couldn't open the export link.")),
     );
   }
 
@@ -133,6 +187,30 @@ class _AppDetailScreenState extends State<AppDetailScreen> {
             if (!state.isOnline) ...[
               const SizedBox(height: 10),
               Text('Pair with your server to install this app.', style: Theme.of(context).textTheme.bodySmall),
+            ],
+            if (recipe.runtimeStatus != AppRuntimeStatus.unknown) ...[
+              const SizedBox(height: 12),
+              OutlinedButton(
+                onPressed: busy || !state.isOnline || !running ? null : () => _stop(context, state, recipe),
+                child: const Text('Stop'),
+              ),
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                onPressed: busy ? null : () => _exportData(context, state, recipe),
+                icon: const Icon(Icons.download_rounded, size: 18),
+                label: const Text('Export my data'),
+              ),
+              const SizedBox(height: 24),
+              Text('DANGER ZONE', style: AppTheme.mono(size: 11.5, color: AppColors.error, weight: FontWeight.w700)),
+              const SizedBox(height: 10),
+              OutlinedButton(
+                onPressed: busy || !state.isOnline ? null : () => _uninstall(context, state, recipe),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: AppColors.error,
+                  side: const BorderSide(color: AppColors.error),
+                ),
+                child: const Text('Uninstall'),
+              ),
             ],
           ],
         ),

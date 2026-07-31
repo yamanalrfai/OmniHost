@@ -48,11 +48,55 @@ class DockerManager:
              return {"status": "error", "message": f"Unexpected System Error: {str(e)}"}
 
     async def get_container_status(self, app_name: str):
-         """Checks if a specific container is running."""
+         """
+         Checks a container's actual state. `all=True` is essential here —
+         without it, Docker's list() only returns *running* containers, so a
+         stopped-but-still-installed app and a fully uninstalled one would
+         both come back "not_found", making Stop and Uninstall look
+         identical from the app's perspective.
+         """
          try:
-             containers = await asyncio.to_thread(self.client.containers.list, filters={"name": app_name})
+             containers = await asyncio.to_thread(
+                 self.client.containers.list, all=True, filters={"name": app_name}
+             )
              if containers:
-                 return {"status": containers[0].status} # usually "running"
+                 return {"status": containers[0].status}  # "running", "exited", "created", "paused", ...
              return {"status": "not_found"}
          except Exception as e:
               return {"status": "error", "message": str(e)}
+
+    async def stop_container(self, app_name: str):
+        """Stops a running container without removing it (data/volumes untouched)."""
+        try:
+            containers = await asyncio.to_thread(
+                self.client.containers.list, all=True, filters={"name": app_name}
+            )
+            if not containers:
+                return {"status": "error", "message": f"No container named '{app_name}' was found."}
+
+            await asyncio.to_thread(containers[0].stop)
+            return {"status": "success"}
+        except docker.errors.APIError as e:
+            return {"status": "error", "message": f"Docker API Error: {e.explanation}"}
+        except Exception as e:
+            return {"status": "error", "message": f"Unexpected System Error: {str(e)}"}
+
+    async def remove_container(self, app_name: str, remove_volumes: bool = False):
+        """
+        Fully uninstalls a container. By default the named Docker volume(s)
+        are left alone (so re-installing the same app can pick its data back
+        up); pass remove_volumes=True for a true "delete everything" wipe.
+        """
+        try:
+            containers = await asyncio.to_thread(
+                self.client.containers.list, all=True, filters={"name": app_name}
+            )
+            if not containers:
+                return {"status": "error", "message": f"No container named '{app_name}' was found."}
+
+            await asyncio.to_thread(containers[0].remove, force=True, v=remove_volumes)
+            return {"status": "success"}
+        except docker.errors.APIError as e:
+            return {"status": "error", "message": f"Docker API Error: {e.explanation}"}
+        except Exception as e:
+            return {"status": "error", "message": f"Unexpected System Error: {str(e)}"}
