@@ -3,9 +3,12 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../services/daemon_service.dart';
+import '../services/pairing_service.dart';
+import '../services/pairing_storage.dart';
 import 'app_recipe.dart';
 import 'daemon_status.dart';
 import 'log_entry.dart';
+import 'pairing_payload.dart';
 
 class AppState extends ChangeNotifier {
   AppState() {
@@ -15,6 +18,8 @@ class AppState extends ChangeNotifier {
   late List<AppRecipe> recipes;
   DaemonService? _service;
   StreamSubscription<Map<String, dynamic>>? _eventsSub;
+  final PairingService _pairingService = PairingService();
+  final PairingStorage _pairingStorage = PairingStorage();
 
   DaemonStatus daemonStatus = DaemonStatus.idle;
   String daemonUrl = '';
@@ -70,6 +75,46 @@ class AppState extends ChangeNotifier {
       _pushLog('Paired with your server.', LogLevel.success);
       notifyListeners();
       unawaited(refreshAllStatuses());
+    } catch (error) {
+      daemonStatus = DaemonStatus.error;
+      connectionError = _describeError(error);
+      notifyListeners();
+    }
+  }
+
+  /// Pairs using a payload scanned from the daemon's QR code: an HTTP
+  /// handshake against `/api/pair` first (fails fast within 5s if the
+  /// host is unreachable or the token is rejected), then the same
+  /// WebSocket connection the rest of the app already uses — with the
+  /// token attached so the daemon can validate the socket too.
+  Future<void> connectWithPayload(PairingPayload payload) async {
+    if (daemonStatus == DaemonStatus.connecting) return;
+
+    daemonStatus = DaemonStatus.connecting;
+    connectionError = null;
+    notifyListeners();
+
+    try {
+      await _pairingService.handshake(payload);
+
+      final service = DaemonService('${payload.ip}:${payload.port}');
+      await service.connect(token: payload.token);
+
+      _service = service;
+      _eventsSub = service.events.listen(_handleEvent);
+      daemonUrl = '${payload.ip}:${payload.port}';
+      daemonStatus = DaemonStatus.online;
+      connectionError = null;
+
+      await _pairingStorage.save(payload);
+
+      _pushLog('Paired with your server.', LogLevel.success);
+      notifyListeners();
+      unawaited(refreshAllStatuses());
+    } on PairingException catch (error) {
+      daemonStatus = DaemonStatus.error;
+      connectionError = error.message;
+      notifyListeners();
     } catch (error) {
       daemonStatus = DaemonStatus.error;
       connectionError = _describeError(error);
