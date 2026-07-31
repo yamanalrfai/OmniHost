@@ -54,7 +54,35 @@ class _QrScannerScreenState extends State<QrScannerScreen> {
       body: Stack(
         fit: StackFit.expand,
         children: [
-          MobileScanner(controller: _controller, onDetect: _onDetect),
+          MobileScanner(
+            controller: _controller,
+            onDetect: _onDetect,
+            errorBuilder: (context, error, child) {
+              // Without this, a denied/unavailable camera renders as a
+              // silent black screen with no feedback at all.
+              final message = switch (error.errorCode) {
+                MobileScannerErrorCode.permissionDenied =>
+                  'Camera permission is denied. Enable it in Settings → Apps '
+                  '→ OmniHost → Permissions → Camera, then reopen this screen.',
+                MobileScannerErrorCode.unsupported =>
+                  'No camera is available on this device.',
+                _ => 'Camera error: ${error.errorDetails?.message ?? error.errorCode}',
+              };
+              return ColoredBox(
+                color: AppColors.ink,
+                child: Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Text(
+                      message,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: AppColors.textPrimary),
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
           const _ScannerOverlay(),
           SafeArea(
             child: Padding(
