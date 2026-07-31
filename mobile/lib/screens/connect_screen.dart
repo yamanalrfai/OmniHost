@@ -8,6 +8,7 @@ import '../theme/app_theme.dart';
 import '../widgets/signal_node.dart';
 import 'main_shell.dart';
 import 'qr_scanner_screen.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 class ConnectScreen extends StatefulWidget {
   const ConnectScreen({super.key});
@@ -68,11 +69,28 @@ class _ConnectScreenState extends State<ConnectScreen> {
   }
 
   Future<void> _scanQrCode(AppState state) async {
+    var status = await Permission.camera.status;
+    
+    // 2. If it's denied, ask the user (triggers the popup)
+    if (status.isDenied) {
+      status = await Permission.camera.request(); 
+    }
+    
+    // 3. If they STILL said no, show an error and stop
+    if (!status.isGranted) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Camera permission is required to scan the QR code.')),
+      );
+      return; // Stop here, don't open the camera
+    }
+
+    // 4. If we have permission, open the scanner screen safely!
     final payload = await Navigator.of(context).push<PairingPayload>(
       MaterialPageRoute(builder: (_) => const QrScannerScreen(), fullscreenDialog: true),
     );
-    if (payload == null || !mounted) return; // user cancelled
 
+    if (payload == null || !mounted) return; // user cancelled
     await state.connectWithPayload(payload);
     if (!mounted) return;
 

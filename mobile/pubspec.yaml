@@ -31,6 +31,7 @@ dependencies:
   flutter:
     sdk: flutter
   cupertino_icons: ^1.0.8
+  permission_handler: ^11.3.1
   web_socket_channel: ^3.0.1  # Real-time backend streaming
   provider: ^6.1.2            # Simple, bulletproof state management
   google_fonts: ^6.2.1        # Instant clean typography
