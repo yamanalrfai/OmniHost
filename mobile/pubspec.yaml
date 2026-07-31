@@ -39,6 +39,9 @@ dependencies:
   mobile_scanner: ^5.2.3      # QR code scanning for daemon pairing
   http: ^1.2.2                 # HTTP handshake for /api/pair
   shared_preferences: ^2.3.2   # Persist the last successful pairing
+  multicast_dns: ^0.3.3        # mDNS discovery to follow the daemon's IP
+  crypto: ^3.0.3               # Hash comparison for mDNS token matching
+  flutter_multicast_lock: ^1.1.0  # Required on Android to receive mDNS packets
 dev_dependencies:
   flutter_test:
     sdk: flutter

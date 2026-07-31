@@ -22,6 +22,27 @@ class _ConnectScreenState extends State<ConnectScreen> {
   final _pasteController = TextEditingController();
 
   @override
+  void initState() {
+    super.initState();
+    // Runs once, after the first frame, so a previously-paired user skips
+    // straight to the dashboard whenever possible instead of always
+    // landing here. Entirely silent — if it doesn't work, the manual
+    // scan/paste flow below is right there, unchanged.
+    WidgetsBinding.instance.addPostFrameCallback((_) => _attemptAutoReconnect());
+  }
+
+  Future<void> _attemptAutoReconnect() async {
+    final state = context.read<AppState>();
+    await state.tryAutoReconnect();
+    if (!mounted) return;
+    if (state.daemonStatus == DaemonStatus.online) {
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute(builder: (_) => const MainShell()),
+      );
+    }
+  }
+
+  @override
   void dispose() {
     _controller.dispose();
     _pasteController.dispose();

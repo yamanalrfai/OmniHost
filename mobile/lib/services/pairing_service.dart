@@ -5,11 +5,20 @@ import 'package:http/http.dart' as http;
 
 import '../models/pairing_payload.dart';
 
+/// Distinguishes *why* a handshake failed, so callers like the mDNS
+/// auto-reconnect flow can decide what to do next: an unreachable host is
+/// worth retrying via mDNS discovery (the IP probably just changed), while
+/// a rejected token means the daemon itself restarted — no amount of
+/// re-discovering its address will fix an invalid token, only a fresh QR
+/// scan can.
+enum PairingFailureReason { unreachable, rejected }
+
 /// Thrown by [PairingService.handshake] with a message safe to show
 /// directly to the user (toast/dialog copy, not a stack trace).
 class PairingException implements Exception {
   final String message;
-  const PairingException(this.message);
+  final PairingFailureReason reason;
+  const PairingException(this.message, this.reason);
 
   @override
   String toString() => message;
@@ -39,22 +48,28 @@ class PairingService {
     } on TimeoutException {
       throw const PairingException(
         "Couldn't connect to PC. Ensure both devices are on the same Wi-Fi network.",
+        PairingFailureReason.unreachable,
       );
     } catch (_) {
       // Covers SocketException / connection refused / DNS failure, all of
       // which mean the same thing to the user: it couldn't reach the host.
       throw const PairingException(
         "Couldn't connect to PC. Ensure both devices are on the same Wi-Fi network.",
+        PairingFailureReason.unreachable,
       );
     }
 
     if (response.statusCode == 401 || response.statusCode == 403) {
-      throw const PairingException('That pairing code was rejected. Try scanning again.');
+      throw const PairingException(
+        'That pairing code was rejected. Try scanning again.',
+        PairingFailureReason.rejected,
+      );
     }
 
     if (response.statusCode != 200) {
       throw const PairingException(
         "Couldn't connect to PC. Ensure both devices are on the same Wi-Fi network.",
+        PairingFailureReason.unreachable,
       );
     }
   }

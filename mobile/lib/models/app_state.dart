@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../services/daemon_discovery.dart';
 import '../services/daemon_service.dart';
 import '../services/pairing_service.dart';
 import '../services/pairing_storage.dart';
@@ -20,6 +21,7 @@ class AppState extends ChangeNotifier {
   StreamSubscription<Map<String, dynamic>>? _eventsSub;
   final PairingService _pairingService = PairingService();
   final PairingStorage _pairingStorage = PairingStorage();
+  PairingFailureReason? _lastFailureReason;
 
   DaemonStatus daemonStatus = DaemonStatus.idle;
   String daemonUrl = '';
@@ -94,6 +96,66 @@ class AppState extends ChangeNotifier {
     connectionError = null;
     notifyListeners();
 
+    await _attemptPairing(payload);
+  }
+
+  /// Called once at app launch. If we have pairing details saved from a
+  /// previous session, tries to reconnect entirely in the background —
+  /// no dialogs, no user action. Three steps, each only attempted if the
+  /// previous one didn't already succeed:
+  ///
+  ///   1. Try the last-known address directly — covers the common case
+  ///      where nothing changed, or the daemon is still on the same IP.
+  ///   2. If that specific attempt failed because the token was rejected
+  ///      (not just unreachable), the daemon likely restarted with a new
+  ///      session token — mDNS can't fix that, only a fresh QR scan can,
+  ///      so we stop here and leave the user on the connect screen.
+  ///   3. Otherwise the address itself is probably just stale (e.g. a
+  ///      DHCP lease changed) — browse mDNS for a daemon whose broadcast
+  ///      token hash matches the token we already trust, and retry once
+  ///      more at whatever address it resolves to.
+  ///
+  /// If none of this works, we deliberately leave [connectionError] unset
+  /// and return to [DaemonStatus.idle] rather than surfacing an alarming
+  /// error the moment the app opens — the existing manual QR/paste flow
+  /// on the connect screen is right there, unchanged, as the fallback.
+  Future<void> tryAutoReconnect() async {
+    final stored = await _pairingStorage.load();
+    if (stored == null) return;
+
+    daemonStatus = DaemonStatus.connecting;
+    notifyListeners();
+
+    if (await _attemptPairing(stored, silent: true)) return;
+
+    if (_lastFailureReason == PairingFailureReason.rejected) {
+      daemonStatus = DaemonStatus.idle;
+      notifyListeners();
+      return;
+    }
+
+    _pushLog('Looking for your server on this network…', LogLevel.info);
+    notifyListeners();
+
+    final discovered = await DaemonDiscovery().findMatchingDaemon(expectedToken: stored.token);
+    if (discovered == null) {
+      daemonStatus = DaemonStatus.idle;
+      notifyListeners();
+      return;
+    }
+
+    final updated = PairingPayload(ip: discovered.ip, port: discovered.port, token: stored.token);
+    if (!await _attemptPairing(updated, silent: true)) {
+      daemonStatus = DaemonStatus.idle;
+      notifyListeners();
+    }
+  }
+
+  /// Shared handshake + WebSocket-connect + persist logic behind both
+  /// [connectWithPayload] (manual QR scan/paste) and [tryAutoReconnect]
+  /// (silent, on launch). [silent] suppresses user-facing error state on
+  /// failure — the caller decides what, if anything, to show instead.
+  Future<bool> _attemptPairing(PairingPayload payload, {bool silent = false}) async {
     try {
       await _pairingService.handshake(payload);
 
@@ -108,17 +170,29 @@ class AppState extends ChangeNotifier {
 
       await _pairingStorage.save(payload);
 
-      _pushLog('Paired with your server.', LogLevel.success);
+      _pushLog(
+        silent ? 'Reconnected with your server.' : 'Paired with your server.',
+        LogLevel.success,
+      );
       notifyListeners();
       unawaited(refreshAllStatuses());
+      return true;
     } on PairingException catch (error) {
-      daemonStatus = DaemonStatus.error;
-      connectionError = error.message;
-      notifyListeners();
+      _lastFailureReason = error.reason;
+      if (!silent) {
+        daemonStatus = DaemonStatus.error;
+        connectionError = error.message;
+        notifyListeners();
+      }
+      return false;
     } catch (error) {
-      daemonStatus = DaemonStatus.error;
-      connectionError = _describeError(error);
-      notifyListeners();
+      _lastFailureReason = PairingFailureReason.unreachable;
+      if (!silent) {
+        daemonStatus = DaemonStatus.error;
+        connectionError = _describeError(error);
+        notifyListeners();
+      }
+      return false;
     }
   }
 
