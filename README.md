@@ -1,16 +1,22 @@
 # OmniHost
 
-A zero-configuration, local-first deployment engine that lets non-technical
-users install and manage self-hosted, open-source apps (Nextcloud, Ghost,
-Uptime Kuma, ...) on their own home server — straight from a mobile app,
-no terminal required.
+A zero-configuration, local-first deployment engine for people who want to
+self-host apps like Nextcloud, Ghost, or Uptime Kuma on their own hardware
+without ever touching a terminal.
+Scan a QR code from your phone, pick an app, and it's running.
 
-OmniHost has two parts:
+Two pieces:
 
-- **`daemon/`** — a Python (FastAPI) service that runs on the home server,
-  talks to Docker, and streams deploy progress over a WebSocket.
-- **`mobile/`** — a Flutter app that pairs with the daemon and lets you
-  browse, configure, and install apps.
+- **`daemon/`** — a Python/FastAPI service that runs on the home server,
+  talks to Docker directly, and streams deploy progress back over a
+  WebSocket.
+- **`mobile/`** — the Flutter app you pair with the daemon to browse,
+  configure, and install apps.
+
+Built and tested on **Debian Linux** , that's the platform I'd recommend
+if you're setting this up for the first time or trying to reproduce a
+bug. It should run fine on other distros and on Windows too, but Debian
+is where the actual day-to-day testing happens.
 
 ---
 
@@ -18,16 +24,33 @@ OmniHost has two parts:
 
 - Python 3.11+
 - Docker, installed and running
-- Flutter SDK
-- A phone with a working camera to scan the pairing QR code (an emulator
-  or desktop target works for everything else, but can't scan a real QR
-  code — see the pairing section below for alternatives)
-- Daemon machine and app device on the **same network**
+- Flutter SDK (only needed if you're building/running the mobile app
+  from source rather than a pre-built APK)
+- A phone with a working camera for scanning the pairing QR code , an
+  emulator or a desktop build works for everything else, but can't scan
+  a real QR code (there's a workaround for that further down)
+- Daemon and phone on the same network
 
 ---
 
-## 1. Start the daemon
+## How to run it
 
+Two launcher scripts are included at the project root to handle the
+setup for you , venv creation, dependencies, starting the daemon, and
+opening the pairing QR code. You don't have to use them; manual steps
+are below too if you'd rather see exactly what's happening.
+
+### Linux (Debian — recommended)
+
+**1.Script:**
+```bash
+
+chmod +x start_omnihost.sh
+./start_omnihost.sh
+
+```
+
+**2.Manual:**
 ```bash
 cd daemon
 python3 -m venv venv
@@ -35,183 +58,188 @@ source venv/bin/activate
 pip install -r requirements.txt
 ```
 
-`requirements.txt` now also installs `qrcode[pil]` and `Pillow`, used to
-render the pairing QR code — no separate install step needed.
+Requirements.txt pulls in `qrcode[pil]` and `Pillow` for QR rendering,
+so there's no separate install step for that.
 
-Confirm Docker is reachable **before** starting the daemon:
+Before starting the daemon, make sure Docker is actually reachable:
 
 ```bash
 docker ps
 ```
 
-If you get `permission denied ... docker.sock`, your user isn't in the
-`docker` group yet:
+If that comes back with `permission denied ... docker.sock`, your user
+isn't in the `docker` group:
 
 ```bash
 sudo usermod -aG docker $USER
+newgrp docker   # applies it to the current shell without logging out
+docker ps       # should work now
 ```
 
-Then either fully log out and back in, or apply it to your current shell
-without logging out:
-
-```bash
-newgrp docker
-docker ps   # should now work without sudo
-```
-
-Once `docker ps` works cleanly, start the daemon:
+Once that's clean, start the daemon:
 
 ```bash
 uvicorn main:app --host 0.0.0.0 --port 8000
 ```
 
-Leave this terminal running. Sanity-check it locally in a second terminal:
+Leave that terminal running and sanity-check it from a second one:
 
 ```bash
 curl http://localhost:8000/
 ```
 
-Expected:
+You should get back:
 
 ```json
 {"status": "online", "engine": "OmniHost Python Daemon"}
 ```
 
-If this fails, stop here and fix the daemon — nothing downstream will work
+If this doesn't work, stop and fix it here , nothing downstream will
 until this returns cleanly.
+
+### Windows
+
+```
+start_omnihost.bat
+```
+
+Double-click it, or run it from a terminal. It checks for Python and
+Docker, sets up the venv, starts the daemon in its own window, and opens
+the pairing QR code automatically. This path is newer and hasn't had
+nearly as much real-world use as the Linux one, so if something breaks,
+that's useful to know about.
 
 ---
 
-## 2. Get the daemon's pairing QR code
+## Getting the pairing QR code
 
-The daemon now handles pairing itself — no need to manually run
-`hostname -I` or type an IP into the app. Once it's running, open this
-in any browser (on the daemon machine, or another device on the same
-network):
+If you used one of the launcher scripts, this already happened
+automatically and you can skip ahead. Otherwise, with the daemon
+running, open this in a browser (on the daemon machine or any other
+device on the same network):
 
 ```
 http://localhost:8000/api/pair/qr
 ```
 
-This renders a QR code encoding `{"ip", "port", "token"}` — the daemon's
-real LAN IP, the port it's running on, and a fresh session token
-generated at startup. This is what the phone will scan in the next step.
+It renders a QR code encoding `{"ip", "port", "token"}` , the daemon's
+LAN IP, the port it's on, and a session token generated fresh at
+startup. The phone scans this in the next step.
 
-**Note:** the token is held in memory only and is **not** persisted — it
-changes every time the daemon restarts. Always scan a freshly generated
-QR code rather than reusing an old screenshot.
+The token lives in memory only and isn't saved anywhere, so it changes
+every time the daemon restarts. Don't reuse an old screenshot , scan a
+freshly generated one.
 
-If you'd rather confirm the pairing values from the terminal instead of
-a browser, they're also printed by the daemon on startup (see
-Troubleshooting if you don't see this).
+If you'd rather grab the pairing values from a terminal than a browser,
+they're printed when the daemon starts up too (see Troubleshooting if
+you don't see that line).
 
 ---
 
-## 3. Run the mobile app
+## Running the mobile app
 
 ```bash
 cd mobile
 flutter pub get
-flutter devices        # see what's available
+flutter devices
 flutter run -d <device-id>
 ```
 
-Any target works to check the UI (`chrome`, `linux`, etc.), but a real
-phone or Android emulator gives the truest demo experience.
+Any target is fine for poking around the UI — Chrome, Linux desktop,
+whatever , but a real phone or an Android emulator is the only way to
+get the actual pairing flow working end to end.
 
 ---
 
-## 4. Pair the app with the daemon
+## Pairing the app with the daemon
 
-On the connect screen, tap **Scan QR code** and point the phone's camera
-at the QR code from step 2 (`http://<daemon-ip>:8000/api/pair/qr`).
+On the connect screen, tap **Scan QR code** and point the camera at the
+QR from the previous step.
 
-Behind the scenes, the app:
+Under the hood this is doing three things:
 
-1. Reads `{"ip", "port", "token"}` from the QR code
-2. `POST`s the token to `http://<ip>:<port>/api/pair` (a fast HTTP
-   handshake — fails within 5 seconds with a clear message if the token
-   is wrong or the host is unreachable)
-3. Opens the deploy WebSocket with the token attached:
+1. Reading `{"ip", "port", "token"}` out of the QR
+2. `POST`ing the token to `http://<ip>:<port>/api/pair` — a quick HTTP
+   handshake that fails within 5 seconds with a readable message if the
+   token's wrong or the host isn't reachable
+3. Opening the deploy WebSocket with the token attached:
    `ws://<ip>:<port>/ws/deploy?token=<token>`
 
-**Success looks like:**
-- The daemon terminal prints `📱 Client connected via WebSocket.`
-- The app navigates to the Dashboard, and the Signal Node lights up amber.
+You'll know it worked when the daemon terminal prints
+`📱 Client connected via WebSocket.` and the app drops you onto the
+Dashboard with the Signal Node lit up amber.
 
-**If the pairing code is rejected:** the token doesn't match what the
-daemon currently holds — almost always because the daemon was restarted
-(and generated a new token) after the QR code was captured. Re-open
+**Pairing code rejected?** The token you scanned doesn't match what the
+daemon currently has in memory — almost always because the daemon
+restarted (and generated a new one) after you captured the QR. Reopen
 `/api/pair/qr` and scan again.
 
-**No working camera available?** (e.g. testing entirely on one Linux
-desktop machine, or an emulator that can't see a real QR code) — there's
-a **"paste pairing JSON"** field on the connect screen for exactly this
-case. Copy the JSON the daemon prints on startup (or fetch
-`/api/pair/qr`, decode it with any QR reader, and copy the resulting
-text) and paste the whole object in; it runs the identical handshake
-without needing a camera.
+**No camera to test with?** There's a **"paste pairing JSON"** field on
+the connect screen for this — grab the JSON the daemon prints on
+startup, or decode the QR image with any reader app, and paste the raw
+object in. It runs the exact same handshake, just without a camera in
+the loop.
 
-There's also a legacy **"or enter manually"** address field further down
-the screen — this predates token-based pairing and can no longer
-complete a handshake against this daemon (it doesn't send a token, so
-the WebSocket will reject it). Leave it blank and use one of the two
-methods above instead.
+There's also an older **"or enter manually"** address field further
+down. It predates token-based pairing and can't complete a handshake
+against the current daemon at all — it doesn't send a token, so the
+WebSocket rejects it outright. Leave it blank.
 
-**Exception:** if you're running an Android emulator on the *same
-machine* as the daemon, the QR code will encode your LAN IP, which won't
-route into the emulator's virtual network. Either use "paste pairing
-JSON" with `10.0.2.2` substituted for the `ip` field, or test on a real
-device instead.
+One exception worth knowing: running an Android emulator on the same
+machine as the daemon means the QR will encode your LAN IP, which
+doesn't route into the emulator's virtual network. Either swap the `ip`
+field for `10.0.2.2` when using "paste pairing JSON," or just test on a
+real device.
 
 ---
 
-## 5. Install an app
+## Installing an app
 
-Go to the **Apps** tab → pick a recipe (e.g. Nextcloud) → **Install**.
+**Apps** tab → pick something (Nextcloud's a good first test) →
+**Install**.
 
-Watch three places at once:
+Worth watching three places at once while this runs:
 
-- **Daemon terminal** — pulling the image, then starting the container
-- **App → Dashboard → Activity log** — progress and success messages
-  streaming in live
-- **A spare terminal:** `docker ps` — the new container should appear
-  once the deploy finishes
+- The daemon terminal, pulling the image and starting the container
+- Dashboard → Activity log in the app, streaming progress live
+- `docker ps` in a spare terminal — the container should show up once
+  the deploy finishes
 
-The first install of any app will be slower, since Docker has to pull the
-image from Docker Hub — that's expected.
-
----
-
-## 6. Confirm status tracking
-
-Back on the **Dashboard**, pull down to refresh. The app re-checks every
-container's live status through the daemon and should reflect "Running"
-on the matching tile and Signal Node satellite.
-
-Also worth trying:
-
-- Open an installed app's detail screen — the button should now say
-  **Redeploy**, and the configured port is editable.
-- Stop the container manually (`docker stop omnihost_nextcloud`), then
-  refresh the Dashboard — status should flip back to "Stopped".
+First install of anything will be slow since Docker has to pull the
+image — that's expected, not a bug.
 
 ---
 
-## 7. Test failure paths (worth demoing to judges)
+## Status tracking
 
-- **Daemon drops mid-session** — stop the daemon (`Ctrl+C`) while the app
-  is paired. The app should detect the disconnect and return to the
-  connect screen with a message, rather than hanging silently.
-- **Port conflict** — try installing two apps on the same host port, or
-  edit a port to one that's already taken, and confirm the error shows
-  up in the Activity log.
-- **Bad address** — try pairing with a wrong IP and confirm it times out
-  cleanly with a readable message instead of hanging forever.
-- **Stale/invalid pairing token** — scan an old QR screenshot from a
-  previous daemon run (or edit a character in a pasted token) and confirm
-  the app shows a clean "pairing code was rejected" message rather than
-  hanging or crashing.
+Pull down on the Dashboard to refresh. The app re-checks every
+container's live status through the daemon and should show "Running" on
+the matching tile.
+
+A couple of things worth trying:
+
+- Open an installed app's detail screen , the button should now read
+  **Redeploy**, and the port becomes editable.
+- Stop a container by hand (`docker stop omnihost_nextcloud`), then
+  refresh the Dashboard — status should flip to "Stopped."
+
+---
+
+## Testing failure paths
+
+Worth actually trying these rather than assuming they work:
+
+- **Daemon drops mid-session** : kill it with Ctrl+C while paired. The
+  app should notice and drop back to the connect screen with a message,
+  not just hang.
+- **Port conflict** : install two apps on the same host port, or edit
+  one to a port that's already taken. The error should show up in the
+  Activity log.
+- **Bad address** : pair with a wrong IP and confirm it times out
+  cleanly instead of spinning forever.
+- **Stale/invalid token** : reuse an old QR screenshot, or tweak a
+  character in a pasted token. You should get a clean "pairing code was
+  rejected" message, not a crash or a hang.
 
 ---
 
@@ -219,15 +247,15 @@ Also worth trying:
 
 | Symptom | Likely cause |
 |---|---|
-| `curl http://localhost:8000/` fails | Daemon isn't running, or crashed on startup (check for a Docker connection error in its terminal) |
-| `permission denied ... docker.sock` | Your user isn't in the `docker` group yet — see step 1 |
-| `curl` works on `localhost` but not on the LAN IP | Firewall blocking port 8000 on the daemon machine (e.g. `sudo ufw allow 8000` on Linux) |
-| `"WebSocket /" 403` in the daemon log | The app connected to `/` instead of `/ws/deploy` — fixed automatically now, but if you're on an older build of the app, add `/ws/deploy` to the address manually |
-| "That pairing code was rejected" | The token in the QR/pasted JSON doesn't match the daemon's current in-memory token — usually because the daemon restarted since the code was generated. Re-fetch `/api/pair/qr` and scan/paste again |
-| "Couldn't connect to PC" during the HTTP handshake | Wrong IP/port, daemon not reachable from that network, or a firewall blocking port 8000 |
-| Camera / QR scan doesn't work at all | `mobile_scanner` (the scanning package) has no Linux desktop backend — `flutter run -d linux` can't scan real QR codes. Use a real phone, try `flutter run -d chrome` with a webcam, or use the "paste pairing JSON" dev field on the connect screen instead |
-| Pairing hangs, then times out | Wrong IP/port, daemon not reachable from that network, or (on emulator) using the LAN IP instead of `10.0.2.2` |
-| Install request hangs indefinitely | Docker is slow to pull the image (expected on first install) — the app allows up to 90 seconds before timing out |
+| `curl http://localhost:8000/` fails | Daemon isn't running, or crashed on startup — check its terminal for a Docker connection error |
+| `permission denied ... docker.sock` | Your user isn't in the `docker` group — see the Linux setup above |
+| `curl` works on `localhost` but not the LAN IP | Firewall blocking port 8000 on the daemon machine (`sudo ufw allow 8000` on Debian) |
+| `"WebSocket /" 403` in the daemon log | The app tried `/` instead of `/ws/deploy` — shouldn't happen on a current build, but if you're on an older one, that's why |
+| "That pairing code was rejected" | Token mismatch, usually because the daemon restarted since the QR was generated — refetch `/api/pair/qr` |
+| "Couldn't connect to PC" during handshake | Wrong IP/port, daemon unreachable from that network, or a firewall in the way |
+| Camera/QR scan doesn't work at all | `mobile_scanner` has no Linux desktop backend, so `flutter run -d linux` can't use a real camera — use a phone, try Chrome with a webcam, or use "paste pairing JSON" |
+| Pairing hangs then times out | Wrong IP/port, unreachable network, or (on an emulator) using the LAN IP instead of `10.0.2.2` |
+| Install request hangs a while | Normal on first install — Docker's pulling the image. The app allows up to 90 seconds before giving up |
 
 ---
 
@@ -270,4 +298,7 @@ mobile/lib/
     ├── dashboard_screen.dart
     ├── catalog_screen.dart
     └── app_detail_screen.dart
+
+start_omnihost.sh          # Linux launcher script
+start_omnihost.bat         # Windows launcher script
 ```
