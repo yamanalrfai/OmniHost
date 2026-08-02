@@ -7,6 +7,7 @@ Handles QR-based pairing for OmniHost:
 - Provides best-effort LAN IP discovery for building the QR payload.
 """
 
+import hashlib
 import secrets
 import socket
 
@@ -17,6 +18,20 @@ _SESSION_TOKEN: str = secrets.token_urlsafe(24)
 def get_session_token() -> str:
     """Returns the current in-memory session token."""
     return _SESSION_TOKEN
+
+
+def get_token_hash() -> str:
+    """
+    Returns a short, one-way hash of the current session token.
+
+    Safe to broadcast in plaintext over mDNS (unlike the raw token): a
+    client that already holds the real token from a previous successful
+    QR pairing can hash it locally with the same algorithm and compare,
+    to confirm "this is the same daemon I paired with" before silently
+    reconnecting — without the token itself ever going out over the
+    local network a second time.
+    """
+    return hashlib.sha256(_SESSION_TOKEN.encode("utf-8")).hexdigest()[:16]
 
 
 def validate_token(candidate: str | None) -> bool:

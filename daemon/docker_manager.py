@@ -56,3 +56,48 @@ class DockerManager:
              return {"status": "not_found"}
          except Exception as e:
               return {"status": "error", "message": str(e)}
+
+    async def run_command(self, app_name: str, command: list, retries: int = 10, delay: float = 1.5):
+        """
+        Runs a command inside a running container via `docker exec`, retrying
+        for a few seconds since a just-started container's process (e.g.
+        Nextcloud's php-fpm) may not be ready to accept exec calls
+        immediately after `containers.run()` returns.
+        """
+        last_error = None
+        for _ in range(retries):
+            try:
+                container = await asyncio.to_thread(self.client.containers.get, app_name)
+                result = await asyncio.to_thread(container.exec_run, command)
+                if result.exit_code == 0:
+                    return {"status": "success", "output": result.output.decode(errors="ignore")}
+                last_error = result.output.decode(errors="ignore")
+            except Exception as e:
+                last_error = str(e)
+            await asyncio.sleep(delay)
+        return {"status": "error", "message": f"Command failed after {retries} attempts: {last_error}"}
+
+    async def ensure_nextcloud_trusted_domain(self, app_name: str, ip: str):
+        """
+        Adds `ip` to Nextcloud's trusted_domains list via `occ`, if it isn't
+        already there. Safe to call on every deploy (including redeploys of
+        an existing container/volume) — unlike the NEXTCLOUD_TRUSTED_DOMAINS
+        env var, which Nextcloud's entrypoint only reads on first-ever
+        initialization, `occ` edits config.php directly regardless of
+        whether this container's data volume already existed.
+        """
+        get_result = await self.run_command(
+            app_name, ["php", "occ", "config:system:get", "trusted_domains"]
+        )
+        if get_result["status"] != "success":
+            return get_result
+
+        existing = [line.strip() for line in get_result["output"].splitlines() if line.strip()]
+        if ip in existing:
+            return {"status": "success", "message": f"{ip} is already a trusted domain."}
+
+        next_index = len(existing)
+        return await self.run_command(
+            app_name,
+            ["php", "occ", "config:system:set", "trusted_domains", str(next_index), "--value", ip],
+        )
